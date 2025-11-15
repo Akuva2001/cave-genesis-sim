@@ -7,7 +7,7 @@ from numba import njit
 # import cv2
 
 
-height, width = 100, 150
+height, width = 500, 700
 steps = 1000
 skip = 1
 field_ground = np.zeros((height, width), dtype=np.int16)
@@ -95,15 +95,28 @@ def _try_move(field_ground, field_water, field_moved, field_inertia, h, w, src_i
         return False
     if field_water[dst_i, dst_j]:
         return False
-    if field_moved[dst_i, dst_j]:
+    if field_moved[src_i, src_j]:
         return False
+    
     field_water[dst_i, dst_j] = True
     field_water[src_i, src_j] = False
     field_moved[dst_i, dst_j] = True
+    field_moved[src_i, src_j] = False
     field_inertia[dst_i, dst_j] = inertia_value
     field_inertia[src_i, src_j] = 0
     return True
 
+@njit(cache=True)
+def _cell_is_empty(field_ground, field_water, field_moved, field_inertia, h, w, src_i, src_j):
+    if src_i < 0 or src_i >= h or src_j < 0 or src_j >= w:
+        return False
+    if field_ground[src_i, src_j] > 0:
+        return False
+    if field_water[src_i, src_j]:
+        return False
+    if field_moved[src_i, src_j]:
+        return False
+    return True
 
 @njit(cache=True)
 def simulate_water(field_ground, field_water, field_moved, field_inertia):
@@ -112,18 +125,46 @@ def simulate_water(field_ground, field_water, field_moved, field_inertia):
     for i in range(h):
         for j in range(w):
             field_moved[i, j] = False
-
+    reverse_flag = np.random.random() < 0.5
     for i in range(h - 1, -1, -1):
-        for j in range(w):
+        for j in (range(w) if reverse_flag else range(w - 1, -1, -1)):
             if field_water[i, j] and not field_moved[i, j]:
-                if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i + 1, j, 0):
-                    continue
+                
                 direction = field_inertia[i, j]
                 if direction == 0:
                     if np.random.random() < 0.5:
                         direction = -1
                     else:
                         direction = 1
+                    if not _cell_is_empty(field_ground, field_water, field_moved, field_inertia, h, w, i, j+direction):
+                        direction *= -1
+                        
+                
+            
+                # if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i + 1, j, 0):
+                #     continue
+                
+                # if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i + 1, j + direction, direction):
+                #     continue
+                # if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i + 1, j - direction, -direction):
+                #     continue
+
+                # if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i, j + direction, direction):
+                #     continue
+                # if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i, j - direction, -direction):
+                #     continue
+                
+
+                if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i + 2, j, 0):
+                    continue
+                if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i + 1, j, 0):
+                    continue
+
+
+                if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i + 2, j + direction, direction):
+                    continue
+                if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i + 2, j - direction, -direction):
+                    continue
                 if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i + 1, j + direction, direction):
                     continue
                 if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i + 1, j - direction, -direction):
@@ -132,6 +173,54 @@ def simulate_water(field_ground, field_water, field_moved, field_inertia):
                     continue
                 if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i, j - direction, -direction):
                     continue
+
+
+                if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i + 2, j + direction*2, direction):
+                    continue
+                if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i + 2, j - direction*2, -direction):
+                    continue
+                if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i + 1, j + direction*2, direction):
+                    continue
+                if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i + 1, j - direction*2, -direction):
+                    continue
+                if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i, j + direction*2, direction):
+                    continue
+                if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i, j - direction*2, -direction):
+                    continue
+                
+                if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i + 2, j + direction*3, direction):
+                    continue
+                if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i + 2, j - direction*3, -direction):
+                    continue
+                if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i + 1, j + direction*3, direction):
+                    continue
+                if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i + 1, j - direction*3, -direction):
+                    continue
+                if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i, j + direction*3, direction):
+                    continue
+                if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i, j - direction*3, -direction):
+                    continue
+                
+        
+        # for j in (range(w) if not reverse_flag else range(w - 1, -1, -1)):
+        #     if field_water[i, j] and not field_moved[i, j]:
+        #         if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i + 1, j, 0):
+        #             continue
+        #         direction = field_inertia[i, j]
+        #         if direction == 0:
+        #             if np.random.random() < 0.5:
+        #                 direction = -1
+        #             else:
+        #                 direction = 1
+        #         if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i + 1, j + direction, direction):
+        #             continue
+        #         if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i + 1, j - direction, -direction):
+        #             continue
+        #         if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i, j + direction, direction):
+        #             continue
+        #         if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i, j - direction, -direction):
+        #             continue
+
 
 def simulate_ground(field_ground, field_water):
     pass
@@ -166,6 +255,6 @@ def make_anim(field_ground, field_water, field_moved, field_inertia, steps, skip
 
 fill_ground(field_ground, (ground_min+ground_max)//2, ground_level)
 draw_circle(field_ground, (height//2, width//2), int(min(height, width)*0.8)//2, 0)
-draw_rectangle(field_water, (5, width//2), height//5, width//2, True)
+draw_rectangle(field_water, (5, width//2), height//6, width, True)
 
 make_anim(field_ground, field_water, field_moved, field_inertia, steps, skip)
