@@ -1,12 +1,5 @@
 from __future__ import annotations
 
-import configparser
-import math
-import re
-from dataclasses import dataclass
-from pathlib import Path
-from typing import List, Sequence, Tuple
-
 import matplotlib.pyplot as plt
 from matplotlib.animation import FuncAnimation
 import numpy as np
@@ -92,16 +85,6 @@ def fields_to_color(
                 for c in range(3):
                     color_field[i, j, c] = color_water[c]
 
-# plt.imshow(color_field)
-# plt.show()
-# fields_to_color(color_field, field_ground, field_water, background_color, color_water, color_ground_min, color_ground_max, ground_max)
-# plt.imshow(field_ground)
-# plt.show()
-# plt.imshow(field_water)
-# plt.show()
-# plt.imshow(color_field)
-# plt.show()
-
 
 @njit(cache=True)
 def _try_move(field_ground, field_water, field_moved, h, w, src_i, src_j, dst_i, dst_j):
@@ -116,7 +99,6 @@ def _try_move(field_ground, field_water, field_moved, h, w, src_i, src_j, dst_i,
     field_water[dst_i, dst_j] = True
     field_water[src_i, src_j] = False
     field_moved[dst_i, dst_j] = True
-    # field_moved[src_i, src_j] = True
     return True
 
 
