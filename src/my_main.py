@@ -14,7 +14,7 @@ import numpy as np
 
 
 height, width = 100, 150
-steps = 1000
+steps = 10
 field_ground = np.zeros((height, width), dtype=np.int16)
 field_water = np.zeros((height, width), dtype=np.bool)
 field_moved = np.zeros_like(field_water)
@@ -78,6 +78,7 @@ def simulate_water(field_ground, field_water, field_moved):
         field_water[i_,j_]=True
         field_water[i,j]=False
         field_moved[i_,j_]=True
+        print(f"water moved from {i,j} to {i_,j_}")
     def check_move(i, j, i_, j_):
         res = cell_empty(i_,j_)
         if res:
@@ -113,6 +114,7 @@ def make_anim(field_ground, field_water, field_moved, steps):
 
     def update(_):
         simulation_step(field_ground, field_water, field_moved)
+        print("new_step")
         fields_to_color(color_field, field_ground, field_water, background_color, color_water, color_ground_min, color_ground_max, ground_max)
         im.set_data(color_field)
         return (im,)
