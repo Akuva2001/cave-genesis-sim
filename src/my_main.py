@@ -7,12 +7,13 @@ from numba import njit
 # import cv2
 
 
-height, width = 1000, 1500
+height, width = 100, 150
 steps = 1000
-skip = 10
+skip = 1
 field_ground = np.zeros((height, width), dtype=np.int16)
 field_water = np.zeros((height, width), dtype=np.bool)
 field_moved = np.zeros_like(field_water)
+field_inertia = np.zeros((height, width), dtype=np.int8)
 color_field = np.zeros((height, width, 3), dtype=np.uint8)
 ground_level = int(width*0.1)
 ground_min = 1
@@ -87,7 +88,7 @@ def fields_to_color(
 
 
 @njit(cache=True)
-def _try_move(field_ground, field_water, field_moved, h, w, src_i, src_j, dst_i, dst_j):
+def _try_move(field_ground, field_water, field_moved, field_inertia, h, w, src_i, src_j, dst_i, dst_j, inertia_value):
     if dst_i < 0 or dst_i >= h or dst_j < 0 or dst_j >= w:
         return False
     if field_ground[dst_i, dst_j] > 0:
@@ -99,11 +100,13 @@ def _try_move(field_ground, field_water, field_moved, h, w, src_i, src_j, dst_i,
     field_water[dst_i, dst_j] = True
     field_water[src_i, src_j] = False
     field_moved[dst_i, dst_j] = True
+    field_inertia[dst_i, dst_j] = inertia_value
+    field_inertia[src_i, src_j] = 0
     return True
 
 
 @njit(cache=True)
-def simulate_water(field_ground, field_water, field_moved):
+def simulate_water(field_ground, field_water, field_moved, field_inertia):
     h, w = field_ground.shape
 
     for i in range(h):
@@ -113,24 +116,31 @@ def simulate_water(field_ground, field_water, field_moved):
     for i in range(h - 1, -1, -1):
         for j in range(w):
             if field_water[i, j] and not field_moved[i, j]:
-                if _try_move(field_ground, field_water, field_moved, h, w, i, j, i + 1, j):
+                if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i + 1, j, 0):
                     continue
-                if _try_move(field_ground, field_water, field_moved, h, w, i, j, i + 1, j + 1):
+                direction = field_inertia[i, j]
+                if direction == 0:
+                    if np.random.random() < 0.5:
+                        direction = -1
+                    else:
+                        direction = 1
+                if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i + 1, j + direction, direction):
                     continue
-                if _try_move(field_ground, field_water, field_moved, h, w, i, j, i + 1, j - 1):
+                if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i + 1, j - direction, -direction):
                     continue
-                if _try_move(field_ground, field_water, field_moved, h, w, i, j, i, j + 1):
+                if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i, j + direction, direction):
                     continue
-                _try_move(field_ground, field_water, field_moved, h, w, i, j, i, j - 1)
+                if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i, j - direction, -direction):
+                    continue
 
 def simulate_ground(field_ground, field_water):
     pass
 
-def simulation_step(field_ground, field_water, field_moved):
+def simulation_step(field_ground, field_water, field_moved, field_inertia):
     simulate_ground(field_ground, field_water)
-    simulate_water(field_ground, field_water, field_moved)
+    simulate_water(field_ground, field_water, field_moved, field_inertia)
 
-def make_anim(field_ground, field_water, field_moved, steps, skip):
+def make_anim(field_ground, field_water, field_moved, field_inertia, steps, skip):
     fig, ax = plt.subplots()
     fields_to_color(color_field, field_ground, field_water, background_color, color_water, color_ground_min, color_ground_max, ground_max)
     im = ax.imshow(color_field, animated=True)
@@ -138,7 +148,7 @@ def make_anim(field_ground, field_water, field_moved, steps, skip):
 
     def update(_):
         for i in range(skip):
-            simulation_step(field_ground, field_water, field_moved)
+            simulation_step(field_ground, field_water, field_moved, field_inertia)
         fields_to_color(color_field, field_ground, field_water, background_color, color_water, color_ground_min, color_ground_max, ground_max)
         im.set_data(color_field)
         return (im,)
@@ -158,4 +168,4 @@ fill_ground(field_ground, (ground_min+ground_max)//2, ground_level)
 draw_circle(field_ground, (height//2, width//2), int(min(height, width)*0.8)//2, 0)
 draw_rectangle(field_water, (5, width//2), height//5, width//2, True)
 
-make_anim(field_ground, field_water, field_moved, steps, skip)
+make_anim(field_ground, field_water, field_moved, field_inertia, steps, skip)
