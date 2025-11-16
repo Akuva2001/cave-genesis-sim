@@ -1,583 +1,362 @@
 from __future__ import annotations
 
-import configparser
-import math
-import re
-from dataclasses import dataclass
-from pathlib import Path
-from typing import List, Sequence, Tuple
-
 import matplotlib.pyplot as plt
 from matplotlib.animation import FuncAnimation
 import numpy as np
+from numba import njit
+from perlin2d import generate_fractal_noise_2d
+import random
+
+erosion_value_down=1; erosion_value_side=1; erosion_value_diagonal=0.25
+move_depth=2
+move_width=2
+move_height=0
+move_h_width=0
+height, width = 500, 700
+# height, width = 1000, 1400
+# height, width = 100, 140
+steps = 10000
+skip = 50
+fps = 10
+interval = 1000//fps
+field_ground = np.zeros((height, width), dtype=np.float32)
+field_water = np.zeros((height, width), dtype=np.bool)
+field_moved = np.zeros_like(field_water)
+field_inertia = np.zeros((height, width), dtype=np.int8)
+use_moved_mat = False
+color_field = np.zeros((height, width, 3), dtype=np.uint8)
+ground_level = int(width*0.1)
+ground_min = 1
+ground_max = 400
+out_dir = "out_my"
+background_color = np.array([255, 255, 255], dtype=np.uint8)
+color_water = np.array([100, 128, 255], dtype=np.uint8)
+color_water_dark = np.array([75, 75, 128], dtype=np.uint8)
+color_ground_min = np.array([200, 128, 128], dtype=np.uint8)
+color_ground_max = np.array([100, 70, 70], dtype=np.uint8)
+# view_inertia = True
+# view_moved = True
+view_inertia = False
+view_moved = False
+use_perlin_ground = True  # toggle between flat fill and Perlin noise terrain
+perlin_res_x = 8          # base noise period count along X (must divide generated shape)
+perlin_res_y = 4         # base noise period count along Y (must divide generated shape)
+perlin_octaves = 8        # number of stacked noise octaves
+perlin_persistence = 0.7  # amplitude multiplier between octaves
+perlin_lacunarity = 2     # frequency multiplier between octaves
+perlin_tileable_x = False # whether noise wraps seamlessly along X
+perlin_tileable_y = False # whether noise wraps seamlessly along Y
+perlin_seed = random.randint(1, 10000)  # each run picks a seed unless overridden
+color_inertia_zero_light = np.array([255, 255, 150], dtype=np.uint8)
+color_inertia_zero_dark = np.array([170, 170, 40], dtype=np.uint8)
+color_inertia_pos_light = np.array([255, 200, 120], dtype=np.uint8)
+color_inertia_pos_dark = np.array([180, 100, 20], dtype=np.uint8)
+color_inertia_neg_light = np.array([140, 255, 160], dtype=np.uint8)
+color_inertia_neg_dark = np.array([0, 128, 0], dtype=np.uint8)
+
+def gen_move_vectors(depth=4, width=3, height=3, h_width=3):
+    if h_width is None:
+        h_width = width
+    vv = []
+    for i in range(1, depth):
+        vv += [[i, 0, 0]]
+    for i in range(1, width):
+        for j in range(depth-1, -1, -1):
+            vv += [[j, 1, i]]
+    for i in range(1, height):
+        for j in range(h_width-1, -1, -1):
+            vv += [[-i, 1, j]]
+        vv += [[-i, 0, 0]]
+    vv += [[0, -1, 1]]
+    # print(vv)
+    return np.array(vv, dtype=np.int8)
+
+MOVE_VECTORS = gen_move_vectors(move_depth, move_width, move_height, move_h_width)
+print(MOVE_VECTORS)
 
 
-@dataclass(frozen=True)
-class GridConfig:
-    width: int
-    height: int
-    surface_fraction: float
+def _next_multiple(value, step):
+    if step <= 0:
+        return value
+    return ((value + step - 1) // step) * step
 
 
-@dataclass(frozen=True)
-class NoiseConfig:
-    karst_seed: int
-    karst_sites: int
-    flow_seed: int
-    flow_sites: int
+@njit(cache=True)
+def draw_circle(field, center, rad, value):
+    for i in range(field.shape[0]):
+        for j in range(field.shape[1]):
+            if (i - center[0])**2 + (j - center[1])**2 <= rad**2:
+                field[i, j] = value
+
+@njit(cache=True)
+def draw_rectangle(field, center, height, width, value):
+    for i in range(field.shape[0]):
+        for j in range(field.shape[1]):
+            if i > center[0] - height//2 and i < center[0] + height//2 and j > center[1] - width//2 and j < center[1] + width//2:
+                field[i, j] = value
+
+@njit(cache=True)
+def fill_ground(field, value, ground_level):
+    for i in range(field.shape[0]):
+        for j in range(field.shape[1]):
+            if i > ground_level:
+                field[i,j] = value
 
 
-@dataclass(frozen=True)
-class RockConfig:
-    strength_min: float
-    strength_max: float
-    karst_softening: float
+def fill_ground_perlin(field, ground_level, ground_min, ground_max):
+    required_y = max(1, int(perlin_res_y * (perlin_lacunarity ** (perlin_octaves - 1))))
+    required_x = max(1, int(perlin_res_x * (perlin_lacunarity ** (perlin_octaves - 1))))
+    noise_h = _next_multiple(field.shape[0], required_y)
+    noise_w = _next_multiple(field.shape[1], required_x)
 
-
-@dataclass(frozen=True)
-class SimulationConfig:
-    time_steps: int
-    rain_rate: float
-    rain_columns: Sequence[int]
-    rain_variability: float
-    rain_active_fraction: float
-    erosion_rate: float
-    evaporation_rate: float
-    water_retention: float
-    bottom_leak_rate: float
-    frame_interval: int
-
-
-@dataclass(frozen=True)
-class VisualizationConfig:
-    water_color: Tuple[float, float, float]
-    cavity_color: Tuple[float, float, float]
-    surface_color: Tuple[float, float, float]
-    rock_color_min: Tuple[float, float, float]
-    rock_color_max: Tuple[float, float, float]
-    background_color: Tuple[float, float, float]
-    fps: int
-    show_animation: bool
-
-
-@dataclass(frozen=True)
-class OutputConfig:
-    gif_path: Path
-    final_image_path: Path
-
-
-@dataclass(frozen=True)
-class Settings:
-    grid: GridConfig
-    noise: NoiseConfig
-    rock: RockConfig
-    simulation: SimulationConfig
-    visualization: VisualizationConfig
-    output: OutputConfig
-
-
-def hex_to_rgb(value: str) -> Tuple[float, float, float]:
-    value = value.strip()
-    if not value.startswith("#"):
-        raise ValueError(f"Color '{value}' must start with '#'")
-    value = value[1:]
-    if len(value) != 6:
-        raise ValueError(f"Color '{value}' must be in RRGGBB format")
-    r = int(value[0:2], 16) / 255.0
-    g = int(value[2:4], 16) / 255.0
-    b = int(value[4:6], 16) / 255.0
-    return r, g, b
-
-
-def load_config(config_path: Path) -> Settings:
-    if not config_path.exists():
-        raise FileNotFoundError(f"Configuration file not found: {config_path}")
-
-    project_root = config_path.parents[1]
-    parser = configparser.ConfigParser()
-    parser.read(config_path)
-
-    surface_fraction = parser.getfloat("grid", "surface_fraction", fallback=0.2)
-    grid = GridConfig(
-        width=parser.getint("grid", "width", fallback=100),
-        height=parser.getint("grid", "height", fallback=100),
-        surface_fraction=float(np.clip(surface_fraction, 0.0, 0.9)),
+    rng_state = None
+    if perlin_seed is not None:
+        rng_state = np.random.get_state()
+        np.random.seed(perlin_seed)
+    noise = generate_fractal_noise_2d(
+        (noise_h, noise_w),
+        (perlin_res_y, perlin_res_x),
+        octaves=perlin_octaves,
+        persistence=perlin_persistence,
+        lacunarity=perlin_lacunarity,
+        tileable=(perlin_tileable_y, perlin_tileable_x),
     )
+    if rng_state is not None:
+        np.random.set_state(rng_state)
 
-    noise = NoiseConfig(
-        karst_seed=parser.getint("noise", "karst_seed", fallback=42),
-        karst_sites=parser.getint("noise", "karst_sites", fallback=24),
-        flow_seed=parser.getint("noise", "flow_seed", fallback=123),
-        flow_sites=parser.getint("noise", "flow_sites", fallback=32),
-    )
-
-    rock = RockConfig(
-        strength_min=parser.getfloat("rock", "strength_min", fallback=1.0),
-        strength_max=parser.getfloat("rock", "strength_max", fallback=6.0),
-        karst_softening=parser.getfloat("rock", "karst_softening", fallback=3.0),
-    )
-
-    rain_columns_value = parser.get("simulation", "rain_columns", fallback="all")
-    rain_variability = parser.getfloat("simulation", "rain_variability", fallback=0.3)
-    rain_active_fraction = parser.getfloat("simulation", "rain_active_fraction", fallback=0.45)
-    bottom_leak_rate = parser.getfloat("simulation", "bottom_leak_rate", fallback=0.08)
-    rain_columns = parse_rain_columns(rain_columns_value, grid.width)
-
-    simulation = SimulationConfig(
-        time_steps=parser.getint("simulation", "time_steps", fallback=400),
-        rain_rate=parser.getfloat("simulation", "rain_rate", fallback=0.8),
-        rain_columns=rain_columns,
-        rain_variability=max(0.0, rain_variability),
-        rain_active_fraction=float(np.clip(rain_active_fraction, 0.0, 1.0)),
-        erosion_rate=parser.getfloat("simulation", "erosion_rate", fallback=0.05),
-        evaporation_rate=max(0.0, parser.getfloat("simulation", "evaporation_rate", fallback=0.0)),
-        water_retention=float(np.clip(parser.getfloat("simulation", "water_retention", fallback=0.99), 0.0, 1.0)),
-        bottom_leak_rate=max(0.0, bottom_leak_rate),
-        frame_interval=max(1, parser.getint("simulation", "frame_interval", fallback=2)),
-    )
-
-    visualization = VisualizationConfig(
-        water_color=hex_to_rgb(parser.get("visualization", "water_color", fallback="#4da6ff")),
-        cavity_color=hex_to_rgb(parser.get("visualization", "cavity_color", fallback="#ffffff")),
-        surface_color=hex_to_rgb(parser.get("visualization", "surface_color", fallback="#c7d0d9")),
-        rock_color_min=hex_to_rgb(parser.get("visualization", "rock_color_min", fallback="#f4e3c3")),
-        rock_color_max=hex_to_rgb(parser.get("visualization", "rock_color_max", fallback="#6b4226")),
-        background_color=hex_to_rgb(parser.get("visualization", "background_color", fallback="#1c1c1c")),
-        fps=parser.getint("visualization", "fps", fallback=20),
-        show_animation=parser.getboolean("visualization", "show_animation", fallback=True),
-    )
-
-    gif_path = resolve_output_path(parser.get("output", "gif_path", fallback="out/cave_growth.gif"), project_root)
-    final_image_path = resolve_output_path(parser.get("output", "final_image_path", fallback="out/cave_final.png"), project_root)
-
-    output = OutputConfig(gif_path=gif_path, final_image_path=final_image_path)
-
-    return Settings(grid=grid, noise=noise, rock=rock, simulation=simulation, visualization=visualization, output=output)
+    noise = noise[: field.shape[0], : field.shape[1]]
+    noise_min = noise.min()
+    noise_max = noise.max()
+    if noise_max - noise_min < 1e-9:
+        noise_norm = np.zeros_like(noise)
+    else:
+        noise_norm = (noise - noise_min) / (noise_max - noise_min)
+    scaled = ground_min + noise_norm * (ground_max - ground_min)
+    field[:, :] = 0
+    if ground_level < field.shape[0]:
+        field[ground_level:, :] = scaled[ground_level:, :]
 
 
-def resolve_output_path(path_value: str, root: Path) -> Path:
-    path = Path(path_value.strip())
-    if not path.is_absolute():
-        path = root / path
-    path.parent.mkdir(parents=True, exist_ok=True)
-    return path
+@njit(cache=True)
+def fields_to_color(color_field, field_ground, field_water, field_moved, field_inertia,
+                    background_color, color_water_light, color_water_dark,
+                    color_ground_min, color_ground_max, color_inertia_zero_light,
+                    color_inertia_zero_dark, color_inertia_pos_light, color_inertia_pos_dark,
+                    color_inertia_neg_light, color_inertia_neg_dark, ground_max,
+                    view_inertia, view_moved):
+    h, w = field_ground.shape
+    inv_ground_max = 0.0
+    if ground_max > 0:
+        inv_ground_max = 1.0 / ground_max
+
+    for i in range(h):
+        for j in range(w):
+            for c in range(3):
+                color_field[i, j, c] = background_color[c]
+
+            if field_ground[i, j] > 0 and ground_max > 0:
+                gamma = field_ground[i, j] * inv_ground_max
+                if gamma < 0.0:
+                    gamma = 0.0
+                elif gamma > 1.0:
+                    gamma = 1.0
+                for c in range(3):
+                    value = float(color_ground_min[c]) * (1.0 - gamma) + float(color_ground_max[c]) * gamma
+                    value_int = int(value + 0.5)
+                    if value_int < 0:
+                        value_int = 0
+                    elif value_int > 255:
+                        value_int = 255
+                    color_field[i, j, c] = value_int
+
+            if field_water[i, j]:
+                light_color = color_water_light
+                dark_color = color_water_dark
+
+                if view_inertia:
+                    inertia = field_inertia[i, j]
+                    if inertia == 0:
+                        light_color = color_inertia_zero_light
+                        dark_color = color_inertia_zero_dark
+                    elif inertia > 0:
+                        light_color = color_inertia_pos_light
+                        dark_color = color_inertia_pos_dark
+                    else:
+                        light_color = color_inertia_neg_light
+                        dark_color = color_inertia_neg_dark
+
+                use_dark = view_moved and field_moved[i, j]
+                chosen = dark_color if use_dark else light_color
+                for c in range(3):
+                    color_field[i, j, c] = chosen[c]
 
 
-def make_versioned_path(base_path: Path) -> Path:
-    parent = base_path.parent
-    parent.mkdir(parents=True, exist_ok=True)
-    stem = base_path.stem
-    suffix = base_path.suffix
+@njit(cache=True)
+def _try_move(field_ground, field_water, field_moved, field_inertia, h, w, src_i, src_j, dst_i, dst_j, inertia_value, use_moved_mat):
+    if dst_i >= h:
+        field_water[src_i, src_j] = False
+        if use_moved_mat:
+            field_moved[src_i, src_j] = False
+        field_inertia[src_i, src_j] = 0
+        return True
+    
+    if dst_i < 0 or dst_i >= h or dst_j < 0 or dst_j >= w:
+        return False
+    if field_ground[dst_i, dst_j] > 0:
+        return False
+    if field_water[dst_i, dst_j]:
+        return False
+    if field_moved[src_i, src_j]:
+        return False
+    
+    field_water[dst_i, dst_j] = True
+    field_water[src_i, src_j] = False
+    if use_moved_mat:
+        field_moved[dst_i, dst_j] = True
+        field_moved[src_i, src_j] = False
+    field_inertia[dst_i, dst_j] = inertia_value
+    field_inertia[src_i, src_j] = 0
+    return True
 
-    pattern = re.compile(rf"^{re.escape(stem)}_(\d+){re.escape(suffix)}$")
-    indices: List[int] = []
-    if base_path.exists():
-        indices.append(0)
-    for candidate in parent.glob(f"{stem}_*{suffix}"):
-        match = pattern.match(candidate.name)
-        if match:
-            indices.append(int(match.group(1)))
+@njit(cache=True)
+def _cell_is_empty(field_ground, field_water, field_moved, field_inertia, h, w, src_i, src_j):
+    if src_i < 0 or src_i >= h or src_j < 0 or src_j >= w:
+        return False
+    if field_ground[src_i, src_j] > 0:
+        return False
+    if field_water[src_i, src_j]:
+        return False
+    # if field_moved[src_i, src_j]:
+    #     return False
+    return True
 
-    next_index = max(indices, default=0) + 1
-    return parent / f"{stem}_{next_index:03d}{suffix}"
+@njit(cache=True)
+def simulate_water(field_ground, field_water, field_moved, field_inertia, move_vectors, use_moved_mat):
+    h, w = field_ground.shape
 
+    for i in range(h):
+        for j in range(w):
+            field_moved[i, j] = False
+    reverse_flag = np.random.random() < 0.5
+    for i in range(h - 1, -1, -1):
+        for j in (range(w) if reverse_flag else range(w - 1, -1, -1)):
+            if field_water[i, j] and not field_moved[i, j]:
+                direction = int(field_inertia[i, j])
+                if direction == 0:
+                    if np.random.random() < 0.5:
+                        direction = -1
+                    else:
+                        direction = 1
+                    if not _cell_is_empty(field_ground, field_water, field_moved, field_inertia, h, w, i, j + direction):
+                        direction = -direction
 
-def parse_rain_columns(value: str, width: int) -> List[int]:
-    value = value.strip().lower()
-    if value == "all":
-        return list(range(1, max(1, width - 1)))
-    columns: List[int] = []
-    for part in value.split(","):
-        part = part.strip()
-        if not part:
-            continue
-        try:
-            idx = int(part)
-        except ValueError as exc:
-            raise ValueError(f"Invalid rain column '{part}'") from exc
-        if idx <= 0 or idx >= width - 1:
-            raise ValueError(f"Rain column index {idx} must be inside [1, {width-2}] to avoid boundary walls")
-        columns.append(idx)
-    if not columns:
-        raise ValueError("At least one rain column must be specified")
-    return sorted(set(columns))
-
-
-def select_rain_columns(rng: np.random.Generator, columns: Sequence[int], fraction: float) -> List[int]:
-    if not columns:
-        return []
-    if fraction >= 1.0:
-        return list(columns)
-    fraction = float(np.clip(fraction, 0.0, 1.0))
-    count = max(1, int(math.ceil(len(columns) * fraction)))
-    count = min(count, len(columns))
-    if count == len(columns):
-        return list(columns)
-    chosen = rng.choice(columns, size=count, replace=False)
-    return sorted(int(idx) for idx in np.atleast_1d(chosen))
-
-
-def generate_voronoi_assignments(height: int, width: int, points: np.ndarray) -> np.ndarray:
-    grid_y, grid_x = np.indices((height, width))
-    diff_y = grid_y[..., None] - points[:, 0]
-    diff_x = grid_x[..., None] - points[:, 1]
-    dist_sq = diff_y ** 2 + diff_x ** 2
-    return np.argmin(dist_sq, axis=-1)
-
-
-def create_karst_field(grid: GridConfig, noise: NoiseConfig) -> np.ndarray:
-    rng = np.random.default_rng(noise.karst_seed)
-    points = rng.uniform(low=[0.0, 0.0], high=[grid.height, grid.width], size=(noise.karst_sites, 2))
-    assignments = generate_voronoi_assignments(grid.height, grid.width, points)
-    site_values = rng.random(noise.karst_sites)
-    field = site_values[assignments]
-    field_min = float(field.min())
-    field_max = float(field.max())
-    if field_max - field_min < 1e-6:
-        return np.zeros_like(field)
-    return (field - field_min) / (field_max - field_min)
-
-
-def create_flow_field(grid: GridConfig, noise: NoiseConfig) -> np.ndarray:
-    rng = np.random.default_rng(noise.flow_seed)
-    points = rng.uniform(low=[0.0, 0.0], high=[grid.height, grid.width], size=(noise.flow_sites, 2))
-    assignments = generate_voronoi_assignments(grid.height, grid.width, points)
-    angles = rng.uniform(-np.pi / 2, np.pi / 2, size=noise.flow_sites)
-    horizontal = np.sin(angles)
-    vertical = np.clip(np.cos(angles) + 0.6, 0.25, None)
-    vectors = np.stack((vertical, horizontal), axis=1)
-    norms = np.linalg.norm(vectors, axis=1, keepdims=True)
-    vectors = np.divide(vectors, norms, where=norms > 0, out=np.zeros_like(vectors))
-    field = vectors[assignments]
-    return field.astype(np.float32)
-
-
-def initialize_rock(settings: Settings, karst_field: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    grid = settings.grid
-    rock_cfg = settings.rock
-    surface_rows = max(1, int(grid.surface_fraction * grid.height))
-    surface_mask = np.zeros((grid.height, grid.width), dtype=bool)
-    surface_mask[:surface_rows, :] = True
-
-    boundary_mask = np.zeros((grid.height, grid.width), dtype=bool)
-    boundary_mask[:, 0] = True
-    boundary_mask[:, -1] = True
-    boundary_mask[-1, :] = True
-
-    destroyable_mask = ~boundary_mask
-    destroyable_mask[:surface_rows, :] = False
-
-    rock = np.full((grid.height, grid.width), rock_cfg.strength_max, dtype=np.float32)
-    strength_range = max(rock_cfg.strength_max - rock_cfg.strength_min, 1e-6)
-    karst_influence = np.power(karst_field.astype(np.float32), 0.65, dtype=np.float32)
-    rock[:] = rock_cfg.strength_min + strength_range * (1.0 - karst_influence)
-    erosion_multiplier = 1.0 + karst_influence * rock_cfg.karst_softening
-
-    rock[surface_mask] = 0.0
-    rock[boundary_mask] = rock_cfg.strength_max * 10.0
-
-    initial_rock = rock.copy()
-    return rock, erosion_multiplier, surface_mask, boundary_mask, destroyable_mask, initial_rock
-
-
-def inject_water(
-    water: np.ndarray,
-    rock: np.ndarray,
-    surface_rows: int,
-    rain_columns: Sequence[int],
-    amount_per_column: float,
-) -> None:
-    height, width = water.shape
-    for column in rain_columns:
-        if column < 0 or column >= width:
-            continue
-        row = surface_rows
-        while row < height and rock[row, column] <= 0:
-            row += 1
-        if row >= height:
-            continue
-        water[row, column] += amount_per_column
-
-
-def erode_rock(
-    rock: np.ndarray,
-    water: np.ndarray,
-    erosion_multiplier: np.ndarray,
-    destroyable_mask: np.ndarray,
-    erosion_rate: float,
-) -> None:
-    mask = (water > 0.0) & (rock > 0.0) & destroyable_mask
-    if not np.any(mask):
-        return
-    erosion = erosion_rate * water[mask] * erosion_multiplier[mask]
-    rock[mask] = np.maximum(0.0, rock[mask] - erosion.astype(np.float32))
-    nearly_open = (rock <= 0.05) & destroyable_mask
-    if np.any(nearly_open):
-        rock[nearly_open] = 0.0
-
-
-def compute_open_mask(rock: np.ndarray, surface_mask: np.ndarray, boundary_mask: np.ndarray) -> np.ndarray:
-    open_mask = (rock <= 0.0) | surface_mask
-    open_mask[boundary_mask] = False
-    return open_mask
-
-
-def flow_water(
-    water: np.ndarray,
-    flow_vectors: np.ndarray,
-    rock: np.ndarray,
-    open_mask: np.ndarray,
-    destroyable_mask: np.ndarray,
-) -> np.ndarray:
-    height, width = water.shape
-    next_water = np.zeros_like(water)
-
-    for i in range(height - 1, -1, -1):
-        for j in range(width):
-            amount = water[i, j]
-            if amount <= 0.0:
-                continue
-
-            vector = flow_vectors[i, j]
-            downward: List[Tuple[int, int, float]] = []
-            for di, dj in ((1, 0), (1, -1), (1, 1)):
-                ni = i + di
-                nj = j + dj
-                if ni >= height or nj < 0 or nj >= width:
+                moved = False
+                for k in range(move_vectors.shape[0]):
+                    di = int(move_vectors[k, 0])
+                    dj_base = int(move_vectors[k, 1])
+                    scale = int(move_vectors[k, 2])
+                    dj = 0
+                    inertia_value = 0
+                    if dj_base != 0:
+                        dj = direction * dj_base * scale
+                        if dj > 0:
+                            inertia_value = 1
+                        elif dj < 0:
+                            inertia_value = -1
+                    if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i + di, j + dj, inertia_value, use_moved_mat):
+                        moved = True
+                        break
+                if moved:
                     continue
-                if not open_mask[ni, nj]:
+                
+        
+    for i in range(h - 1, -1, -1):
+        for j in (range(w) if not reverse_flag else range(w - 1, -1, -1)):
+            if field_water[i, j] and not field_moved[i, j]:
+                direction = int(field_inertia[i, j])
+                if direction == 0:
+                    if np.random.random() < 0.5:
+                        direction = -1
+                    else:
+                        direction = 1
+                    if not _cell_is_empty(field_ground, field_water, field_moved, field_inertia, h, w, i, j + direction):
+                        direction = -direction
+
+                moved = False
+                for k in range(move_vectors.shape[0]):
+                    di = int(move_vectors[k, 0])
+                    dj_base = int(move_vectors[k, 1])
+                    scale = int(move_vectors[k, 2])
+                    dj = 0
+                    inertia_value = 0
+                    if dj_base != 0:
+                        dj = direction * dj_base * scale
+                        if dj > 0:
+                            inertia_value = 1
+                        elif dj < 0:
+                            inertia_value = -1
+                    if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i + di, j + dj, inertia_value, use_moved_mat):
+                        moved = True
+                        break
+                if moved:
                     continue
-                weight = 1.0 + 0.5 * max(0.0, float(vector[0]))
-                if dj == -1:
-                    weight *= 1.0 + max(0.0, -float(vector[1]))
-                elif dj == 1:
-                    weight *= 1.0 + max(0.0, float(vector[1]))
-                downward.append((ni, nj, weight))
-
-            if downward:
-                total_weight = sum(w for _, _, w in downward) or 1.0
-                for ni, nj, weight in downward:
-                    next_water[ni, nj] += amount * (weight / total_weight)
-                continue
-
-            slope_targets: List[Tuple[int, int, float]] = []
-            if destroyable_mask[i, j] and rock[i, j] > 0.0:
-                current_height = float(rock[i, j])
-                for dj in (-1, 1):
-                    ni = i
-                    nj = j + dj
-                    if nj < 0 or nj >= width:
-                        continue
-                    if not destroyable_mask[ni, nj]:
-                        continue
-                    neighbor_height = float(rock[ni, nj])
-                    if neighbor_height <= 0.0:
-                        slope_targets.append((ni, nj, current_height + 1.0))
-                    elif neighbor_height + 0.15 < current_height:
-                        slope_targets.append((ni, nj, current_height - neighbor_height))
-            if slope_targets:
-                adjusted: List[Tuple[int, int, float]] = []
-                for ni, nj, weight in slope_targets:
-                    direction_bonus = 1.0
-                    if nj < j:
-                        direction_bonus += max(0.0, -float(vector[1]))
-                    elif nj > j:
-                        direction_bonus += max(0.0, float(vector[1]))
-                    adjusted.append((ni, nj, weight * direction_bonus))
-                total_weight = sum(w for _, _, w in adjusted) or 1.0
-                flow_amount = amount * 0.85
-                remaining = amount - flow_amount
-                for ni, nj, weight in adjusted:
-                    next_water[ni, nj] += flow_amount * (weight / total_weight)
-                next_water[i, j] += remaining
-                continue
-
-            lateral: List[Tuple[int, int, float]] = []
-            for dj in (-1, 1):
-                ni = i
-                nj = j + dj
-                if nj < 0 or nj >= width:
-                    continue
-                if not open_mask[ni, nj]:
-                    continue
-                weight = 1.0
-                if dj == -1:
-                    weight += max(0.0, -float(vector[1]))
-                else:
-                    weight += max(0.0, float(vector[1]))
-                lateral.append((ni, nj, weight))
-
-            if lateral:
-                total_weight = sum(w for _, _, w in lateral) or 1.0
-                flow_portion = amount * 0.6
-                remaining = amount - flow_portion
-                for ni, nj, weight in lateral:
-                    next_water[ni, nj] += flow_portion * (weight / total_weight)
-                next_water[i, j] += remaining
-            else:
-                next_water[i, j] += amount
-
-    return next_water
+                
 
 
-def drain_bottom(
-    water: np.ndarray,
-    open_mask: np.ndarray,
-    boundary_mask: np.ndarray,
-    leak_rate: float,
-) -> None:
-    if leak_rate <= 0.0:
-        return
-    if water.size == 0:
-        return
-    drain_row = water.shape[0] - 2
-    if drain_row < 0:
-        return
-    leak_mask = open_mask[drain_row] & ~boundary_mask[drain_row]
-    if not np.any(leak_mask):
-        return
-    water_slice = water[drain_row, leak_mask]
-    water[drain_row, leak_mask] = np.maximum(0.0, water_slice - leak_rate)
+@njit(cache=True)
+def simulate_ground(field_ground, field_water, erosion_value_down, erosion_value_side, erosion_value_diagonal):
+    h, w = field_ground.shape
+    for i in range(h):
+        for j in range(w):
+            if field_ground[i, j] > 0:
+                if i - 1 >= 0 and field_water[i - 1, j]:
+                    field_ground[i, j] -= erosion_value_down
+                if j + 1 < w and field_water[i, j + 1]:
+                    field_ground[i, j] -= erosion_value_side
+                if j - 1 >= 0 and field_water[i, j - 1]:
+                    field_ground[i, j] -= erosion_value_side
+                if i - 1 >= 0 and j - 1 >= 0 and field_water[i - 1, j - 1]:
+                    field_ground[i, j] -= erosion_value_diagonal
+                if i - 1 >= 0 and j + 1 < w and field_water[i - 1, j + 1]:
+                    field_ground[i, j] -= erosion_value_diagonal
 
 
-def render_frame(
-    rock: np.ndarray,
-    initial_rock: np.ndarray,
-    water: np.ndarray,
-    surface_mask: np.ndarray,
-    boundary_mask: np.ndarray,
-    settings: Settings,
-) -> np.ndarray:
-    vis = settings.visualization
-    frame = np.empty(rock.shape + (3,), dtype=np.float32)
-    frame[:] = vis.background_color
+def simulation_step(field_ground, field_water, field_moved, field_inertia, use_moved_mat, erosion_value_down, erosion_value_side, erosion_value_diagonal):
+    simulate_ground(field_ground, field_water, erosion_value_down, erosion_value_side, erosion_value_diagonal)
+    simulate_water(field_ground, field_water, field_moved, field_inertia, MOVE_VECTORS, use_moved_mat)
 
-    rock_mask = (rock > 0.0) & ~surface_mask & ~boundary_mask
-    cavity_mask = (rock <= 0.0) & ~surface_mask & ~boundary_mask
-
-    if np.any(rock_mask):
-        safe_initial = np.where(initial_rock > 0.0, initial_rock, 1.0)
-        hardness = np.clip(rock / safe_initial, 0.0, 1.0)
-        hardness = np.power(hardness, 0.9, dtype=np.float32)
-        frame[rock_mask] = lerp_color(vis.rock_color_min, vis.rock_color_max, hardness[rock_mask])
-
-    if np.any(cavity_mask):
-        frame[cavity_mask] = vis.cavity_color
-
-    frame[surface_mask] = vis.surface_color
-
-    water_mask = water > 0.01
-    if np.any(water_mask):
-        max_visual = max(float(np.percentile(water[water_mask], 95)), 1e-3)
-        alpha = np.clip(water / max_visual, 0.0, 1.0)
-        frame[water_mask] = blend_colors(frame[water_mask], vis.water_color, alpha[water_mask])
-
-    frame[boundary_mask] = vis.rock_color_max
-    return frame
-
-
-def lerp_color(color_a: Tuple[float, float, float], color_b: Tuple[float, float, float], t: np.ndarray) -> np.ndarray:
-    a = np.asarray(color_a, dtype=np.float32)
-    b = np.asarray(color_b, dtype=np.float32)
-    return a + (b - a) * t[..., None]
-
-
-def blend_colors(base: np.ndarray, overlay_color: Tuple[float, float, float], alpha: np.ndarray) -> np.ndarray:
-    overlay = np.asarray(overlay_color, dtype=np.float32)
-    alpha = alpha[..., None]
-    return overlay * alpha + base * (1.0 - alpha)
-
-
-def simulate(settings: Settings) -> Tuple[List[np.ndarray], np.ndarray]:
-    grid = settings.grid
-    sim = settings.simulation
-    surface_rows = max(1, int(grid.surface_fraction * grid.height))
-
-    karst_field = create_karst_field(grid, settings.noise)
-    flow_vectors = create_flow_field(grid, settings.noise)
-    rock, erosion_multiplier, surface_mask, boundary_mask, destroyable_mask, initial_rock = initialize_rock(settings, karst_field)
-
-    water = np.zeros((grid.height, grid.width), dtype=np.float32)
-    frames: List[np.ndarray] = []
-    rng = np.random.default_rng()
-
-    for step in range(sim.time_steps):
-        variability = sim.rain_variability
-        rain_factor = 1.0
-        if variability > 0.0:
-            rain_factor += rng.uniform(-variability, variability)
-            rain_factor = max(0.0, rain_factor)
-        active_columns = select_rain_columns(rng, sim.rain_columns, sim.rain_active_fraction)
-        if active_columns:
-            inject_water(water, rock, surface_rows, active_columns, sim.rain_rate * rain_factor)
-
-        erode_rock(rock, water, erosion_multiplier, destroyable_mask, sim.erosion_rate)
-
-        open_mask = compute_open_mask(rock, surface_mask, boundary_mask)
-        moved_water = flow_water(water, flow_vectors, rock, open_mask, destroyable_mask)
-        water = moved_water
-        if sim.water_retention < 1.0:
-            water *= sim.water_retention
-        if sim.evaporation_rate > 0.0:
-            water = np.clip(water - sim.evaporation_rate, 0.0, None)
-        if sim.bottom_leak_rate > 0.0:
-            drain_bottom(water, open_mask, boundary_mask, sim.bottom_leak_rate)
-
-        if step % sim.frame_interval == 0 or step == sim.time_steps - 1:
-            frame = render_frame(rock, initial_rock, water, surface_mask, boundary_mask, settings)
-            frames.append(frame)
-
-    final_frame = frames[-1] if frames else render_frame(rock, initial_rock, water, surface_mask, boundary_mask, settings)
-    return frames, final_frame
-
-
-def save_outputs(frames: List[np.ndarray], final_frame: np.ndarray, settings: Settings) -> None:
-    if not frames:
-        raise ValueError("No frames generated for animation")
-
-    vis = settings.visualization
-
-    fig, ax = plt.subplots(figsize=(settings.grid.width / 25, settings.grid.height / 25))
-    fig.patch.set_facecolor(vis.background_color)
+def make_anim(field_ground, field_water, field_moved, field_inertia, steps, skip, interval):
+    fig, ax = plt.subplots()
+    fields_to_color(color_field, field_ground, field_water, field_moved, field_inertia,
+                    background_color, color_water, color_water_dark, color_ground_min,
+                    color_ground_max, color_inertia_zero_light, color_inertia_zero_dark,
+                    color_inertia_pos_light, color_inertia_pos_dark, color_inertia_neg_light,
+                    color_inertia_neg_dark, ground_max, view_inertia, view_moved)
+    im = ax.imshow(color_field, animated=True)
     ax.set_axis_off()
 
-    image = ax.imshow(frames[0], animated=True, interpolation="nearest")
+    def update(_):
+        for i in range(skip):
+            simulation_step(field_ground, field_water, field_moved, field_inertia, use_moved_mat, 
+                erosion_value_down, erosion_value_side, erosion_value_diagonal)
+        fields_to_color(color_field, field_ground, field_water, field_moved, field_inertia,
+                        background_color, color_water, color_water_dark, color_ground_min,
+                        color_ground_max, color_inertia_zero_light, color_inertia_zero_dark,
+                        color_inertia_pos_light, color_inertia_pos_dark, color_inertia_neg_light,
+                        color_inertia_neg_dark, ground_max, view_inertia, view_moved)
+        im.set_data(color_field)
+        return (im,)
 
-    def update(frame_index: int):
-        image.set_data(frames[frame_index])
-        return (image,)
+    anim = FuncAnimation(fig, update, frames=steps, interval=interval, blit=True, repeat=False)
+    plt.show()
+    return anim
 
-    interval_ms = 1000 / max(1, vis.fps)
-    animation = FuncAnimation(
-        fig,
-        update,
-        frames=len(frames),
-        interval=interval_ms,
-        blit=True,
-        repeat=False,
-    )
+if use_perlin_ground:
+    fill_ground_perlin(field_ground, ground_level, ground_min, ground_max)
+else:
+    fill_ground(field_ground, (ground_min+ground_max)//2, ground_level)
+# draw_circle(field_ground, (height*3//7, width//2), int(min(height, width)*0.4)//2, 1)
+# draw_circle(field_ground, (height*3//7, width//2), int(min(height, width)*0.2)//2, 15)
+draw_rectangle(field_water, (5, width//2), height//30, width//5, True)
 
-    gif_path = make_versioned_path(settings.output.gif_path)
-    image_path = make_versioned_path(settings.output.final_image_path)
-
-    animation.save(gif_path, writer="pillow", fps=vis.fps, savefig_kwargs={"facecolor": vis.background_color})
-    plt.imsave(image_path, final_frame, vmin=0.0, vmax=1.0)
-    print(f"Saved animation to {gif_path}")
-    print(f"Saved final frame to {image_path}")
-
-    if vis.show_animation:
-        plt.show()
-    else:
-        plt.close(fig)
-
-
-def main() -> None:
-    project_root = Path(__file__).resolve().parents[1]
-    config_path = project_root / "params" / "simulation.ini"
-    settings = load_config(config_path)
-    frames, final_frame = simulate(settings)
-    save_outputs(frames, final_frame, settings)
-
-
-if __name__ == "__main__":
-    main()
+make_anim(field_ground, field_water, field_moved, field_inertia, steps, skip, interval)
