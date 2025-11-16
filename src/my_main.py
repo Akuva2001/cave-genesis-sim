@@ -6,18 +6,18 @@ import numpy as np
 from numba import njit
 # import cv2
 
-move_depth=3
-move_width=5
-move_height=2
-move_h_width=3
+move_depth=2
+move_width=2
+move_height=0
+move_h_width=0
 # height, width = 500, 700
-height, width = 1000, 1400
-# height, width = 100, 140
+# height, width = 1000, 1400
+height, width = 100, 140
 steps = 10000
-skip = 5
+skip = 10
 fps = 20
 interval = 1000//fps
-field_ground = np.zeros((height, width), dtype=np.int16)
+field_ground = np.zeros((height, width), dtype=np.float32)
 field_water = np.zeros((height, width), dtype=np.bool)
 field_moved = np.zeros_like(field_water)
 field_inertia = np.zeros((height, width), dtype=np.int8)
@@ -142,6 +142,13 @@ def fields_to_color(color_field, field_ground, field_water, field_moved, field_i
 
 @njit(cache=True)
 def _try_move(field_ground, field_water, field_moved, field_inertia, h, w, src_i, src_j, dst_i, dst_j, inertia_value, use_moved_mat):
+    if dst_i >= h:
+        field_water[src_i, src_j] = False
+        if use_moved_mat:
+            field_moved[src_i, src_j] = False
+        field_inertia[src_i, src_j] = 0
+        return True
+    
     if dst_i < 0 or dst_i >= h or dst_j < 0 or dst_j >= w:
         return False
     if field_ground[dst_i, dst_j] > 0:
@@ -245,8 +252,26 @@ def simulate_water(field_ground, field_water, field_moved, field_inertia, move_v
                 
 
 
-def simulate_ground(field_ground, field_water):
-    pass
+def simulate_ground(field_ground, field_water, erosion_value_down=0.3, erosion_value_side=0.1, erosion_value_diagonal=0.2):
+    h, w = field_ground.shape
+    def has_water(i,j):
+        if i<0 or j<0 or i>=h or j>=w:
+            return False
+        return field_water[i,j]
+    for i in range(h):
+        for j in range(w):
+            if field_ground[i,j]>0:
+                if has_water(i-1, j):
+                    field_ground[i,j]-=erosion_value_down
+                if has_water(i, j+1):
+                    field_ground[i,j]-=erosion_value_side
+                if has_water(i, j-1):
+                    field_ground[i,j]-=erosion_value_side
+                if has_water(i-1, j-1):
+                    field_ground[i,j]-=erosion_value_diagonal
+                if has_water(i-1, j+1):
+                    field_ground[i,j]-=erosion_value_diagonal
+
 
 def simulation_step(field_ground, field_water, field_moved, field_inertia, use_moved_mat):
     simulate_ground(field_ground, field_water)
@@ -278,7 +303,7 @@ def make_anim(field_ground, field_water, field_moved, field_inertia, steps, skip
     return anim
 
 fill_ground(field_ground, (ground_min+ground_max)//2, ground_level)
-draw_circle(field_ground, (height//2, width//2), int(min(height, width)*0.8)//2, 0)
-draw_rectangle(field_water, (5, width//3), height//6, width, True)
+draw_circle(field_ground, (height*3//7, width//2), int(min(height, width)*0.4)//2, 0)
+draw_rectangle(field_water, (5, width//2), height//6, width//2, True)
 
 make_anim(field_ground, field_water, field_moved, field_inertia, steps, skip, interval)
