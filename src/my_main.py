@@ -8,7 +8,7 @@ from numba import njit
 
 
 height, width = 500, 700
-steps = 1000
+steps = 10000
 skip = 1
 field_ground = np.zeros((height, width), dtype=np.int16)
 field_water = np.zeros((height, width), dtype=np.bool)
@@ -21,8 +21,17 @@ ground_max = 100
 out_dir = "out_my"
 background_color = np.array([255, 255, 255], dtype=np.uint8)
 color_water = np.array([0, 0, 128], dtype=np.uint8)
+color_water_dark = np.array([0, 0, 64], dtype=np.uint8)
 color_ground_min = np.array([200, 128, 128], dtype=np.uint8)
 color_ground_max = np.array([100, 70, 70], dtype=np.uint8)
+view_inertia = True
+view_moved = True
+color_inertia_zero_light = np.array([255, 255, 150], dtype=np.uint8)
+color_inertia_zero_dark = np.array([170, 170, 40], dtype=np.uint8)
+color_inertia_pos_light = np.array([255, 200, 120], dtype=np.uint8)
+color_inertia_pos_dark = np.array([180, 100, 20], dtype=np.uint8)
+color_inertia_neg_light = np.array([140, 255, 160], dtype=np.uint8)
+color_inertia_neg_dark = np.array([0, 128, 0], dtype=np.uint8)
 
 @njit(cache=True)
 def draw_circle(field, center, rad, value):
@@ -51,11 +60,22 @@ def fields_to_color(
     color_field,
     field_ground,
     field_water,
+    field_moved,
+    field_inertia,
     background_color,
-    color_water,
+    color_water_light,
+    color_water_dark,
     color_ground_min,
     color_ground_max,
+    color_inertia_zero_light,
+    color_inertia_zero_dark,
+    color_inertia_pos_light,
+    color_inertia_pos_dark,
+    color_inertia_neg_light,
+    color_inertia_neg_dark,
     ground_max,
+    view_inertia,
+    view_moved,
 ):
     h, w = field_ground.shape
     inv_ground_max = 0.0
@@ -83,8 +103,25 @@ def fields_to_color(
                     color_field[i, j, c] = value_int
 
             if field_water[i, j]:
+                light_color = color_water_light
+                dark_color = color_water_dark
+
+                if view_inertia:
+                    inertia = field_inertia[i, j]
+                    if inertia == 0:
+                        light_color = color_inertia_zero_light
+                        dark_color = color_inertia_zero_dark
+                    elif inertia > 0:
+                        light_color = color_inertia_pos_light
+                        dark_color = color_inertia_pos_dark
+                    else:
+                        light_color = color_inertia_neg_light
+                        dark_color = color_inertia_neg_dark
+
+                use_dark = view_moved and field_moved[i, j]
+                chosen = dark_color if use_dark else light_color
                 for c in range(3):
-                    color_field[i, j, c] = color_water[c]
+                    color_field[i, j, c] = chosen[c]
 
 
 @njit(cache=True)
@@ -202,24 +239,81 @@ def simulate_water(field_ground, field_water, field_moved, field_inertia):
                     continue
                 
         
-        # for j in (range(w) if not reverse_flag else range(w - 1, -1, -1)):
-        #     if field_water[i, j] and not field_moved[i, j]:
-        #         if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i + 1, j, 0):
-        #             continue
-        #         direction = field_inertia[i, j]
-        #         if direction == 0:
-        #             if np.random.random() < 0.5:
-        #                 direction = -1
-        #             else:
-        #                 direction = 1
-        #         if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i + 1, j + direction, direction):
-        #             continue
-        #         if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i + 1, j - direction, -direction):
-        #             continue
-        #         if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i, j + direction, direction):
-        #             continue
-        #         if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i, j - direction, -direction):
-        #             continue
+    for i in range(h - 1, -1, -1):
+        for j in (range(w) if not reverse_flag else range(w - 1, -1, -1)):
+            if field_water[i, j] and not field_moved[i, j]:
+                
+                direction = field_inertia[i, j]
+                if direction == 0:
+                    if np.random.random() < 0.5:
+                        direction = -1
+                    else:
+                        direction = 1
+                    if not _cell_is_empty(field_ground, field_water, field_moved, field_inertia, h, w, i, j+direction):
+                        direction *= -1
+                        
+                
+            
+                # if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i + 1, j, 0):
+                #     continue
+                
+                # if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i + 1, j + direction, direction):
+                #     continue
+                # if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i + 1, j - direction, -direction):
+                #     continue
+
+                # if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i, j + direction, direction):
+                #     continue
+                # if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i, j - direction, -direction):
+                #     continue
+                
+
+                if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i + 2, j, 0):
+                    continue
+                if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i + 1, j, 0):
+                    continue
+
+
+                if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i + 2, j + direction, direction):
+                    continue
+                if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i + 2, j - direction, -direction):
+                    continue
+                if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i + 1, j + direction, direction):
+                    continue
+                if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i + 1, j - direction, -direction):
+                    continue
+                if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i, j + direction, direction):
+                    continue
+                if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i, j - direction, -direction):
+                    continue
+
+
+                if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i + 2, j + direction*2, direction):
+                    continue
+                if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i + 2, j - direction*2, -direction):
+                    continue
+                if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i + 1, j + direction*2, direction):
+                    continue
+                if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i + 1, j - direction*2, -direction):
+                    continue
+                if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i, j + direction*2, direction):
+                    continue
+                if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i, j - direction*2, -direction):
+                    continue
+                
+                if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i + 2, j + direction*3, direction):
+                    continue
+                if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i + 2, j - direction*3, -direction):
+                    continue
+                if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i + 1, j + direction*3, direction):
+                    continue
+                if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i + 1, j - direction*3, -direction):
+                    continue
+                if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i, j + direction*3, direction):
+                    continue
+                if _try_move(field_ground, field_water, field_moved, field_inertia, h, w, i, j, i, j - direction*3, -direction):
+                    continue
+                
 
 
 def simulate_ground(field_ground, field_water):
@@ -231,14 +325,54 @@ def simulation_step(field_ground, field_water, field_moved, field_inertia):
 
 def make_anim(field_ground, field_water, field_moved, field_inertia, steps, skip):
     fig, ax = plt.subplots()
-    fields_to_color(color_field, field_ground, field_water, background_color, color_water, color_ground_min, color_ground_max, ground_max)
+    fields_to_color(
+        color_field,
+        field_ground,
+        field_water,
+        field_moved,
+        field_inertia,
+        background_color,
+        color_water,
+        color_water_dark,
+        color_ground_min,
+        color_ground_max,
+        color_inertia_zero_light,
+        color_inertia_zero_dark,
+        color_inertia_pos_light,
+        color_inertia_pos_dark,
+        color_inertia_neg_light,
+        color_inertia_neg_dark,
+        ground_max,
+        view_inertia,
+        view_moved,
+    )
     im = ax.imshow(color_field, animated=True)
     ax.set_axis_off()
 
     def update(_):
         for i in range(skip):
             simulation_step(field_ground, field_water, field_moved, field_inertia)
-        fields_to_color(color_field, field_ground, field_water, background_color, color_water, color_ground_min, color_ground_max, ground_max)
+        fields_to_color(
+            color_field,
+            field_ground,
+            field_water,
+            field_moved,
+            field_inertia,
+            background_color,
+            color_water,
+            color_water_dark,
+            color_ground_min,
+            color_ground_max,
+            color_inertia_zero_light,
+            color_inertia_zero_dark,
+            color_inertia_pos_light,
+            color_inertia_pos_dark,
+            color_inertia_neg_light,
+            color_inertia_neg_dark,
+            ground_max,
+            view_inertia,
+            view_moved,
+        )
         im.set_data(color_field)
         return (im,)
 
