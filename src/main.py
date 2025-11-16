@@ -1,23 +1,33 @@
 from __future__ import annotations
 
+import re
+from contextlib import ExitStack
+from pathlib import Path
+
+import imageio.v2 as imageio  # type: ignore
 import matplotlib.pyplot as plt
-from matplotlib.animation import FuncAnimation
 import numpy as np
 from numba import njit
 from perlin2d import generate_fractal_noise_2d
 import random
 
-erosion_value_down=1; erosion_value_side=1; erosion_value_diagonal=0.25
+erosion_value_down=4; erosion_value_side=4; erosion_value_diagonal=1
 move_depth=2
 move_width=2
 move_height=0
 move_h_width=0
-height, width = 500, 700
-# height, width = 1000, 1400
+view_enabled = True  # disable to skip on-screen preview and only save outputs
+# save_gif = True
+# save_mp4 = False
+save_gif = False
+save_mp4 = True
+
+# height, width = 500, 700
+height, width = 1000, 1400
 # height, width = 100, 140
 steps = 10000
-skip = 50
-fps = 10
+skip = 100
+fps = 20
 interval = 1000//fps
 field_ground = np.zeros((height, width), dtype=np.float32)
 field_water = np.zeros((height, width), dtype=np.bool)
@@ -28,7 +38,7 @@ color_field = np.zeros((height, width, 3), dtype=np.uint8)
 ground_level = int(width*0.1)
 ground_min = 1
 ground_max = 400
-out_dir = "out_my"
+out_dir = "out"
 background_color = np.array([255, 255, 255], dtype=np.uint8)
 color_water = np.array([100, 128, 255], dtype=np.uint8)
 color_water_dark = np.array([75, 75, 128], dtype=np.uint8)
@@ -79,6 +89,16 @@ def _next_multiple(value, step):
     if step <= 0:
         return value
     return ((value + step - 1) // step) * step
+
+
+def _next_run_prefix(directory: Path, prefix: str = "simulation") -> str:
+    max_idx = -1
+    pattern = re.compile(rf"{re.escape(prefix)}_(\d+)")
+    for path in directory.glob(f"{prefix}_*"):
+        match = pattern.match(path.stem)
+        if match:
+            max_idx = max(max_idx, int(match.group(1)))
+    return f"{prefix}_{max_idx + 1:04d}"
 
 
 @njit(cache=True)
@@ -237,10 +257,12 @@ def simulate_water(field_ground, field_water, field_moved, field_inertia, move_v
     for i in range(h):
         for j in range(w):
             field_moved[i, j] = False
+    found_water = False
     reverse_flag = np.random.random() < 0.5
     for i in range(h - 1, -1, -1):
         for j in (range(w) if reverse_flag else range(w - 1, -1, -1)):
             if field_water[i, j] and not field_moved[i, j]:
+                found_water = True
                 direction = int(field_inertia[i, j])
                 if direction == 0:
                     if np.random.random() < 0.5:
@@ -269,10 +291,10 @@ def simulate_water(field_ground, field_water, field_moved, field_inertia, move_v
                 if moved:
                     continue
                 
-        
     for i in range(h - 1, -1, -1):
         for j in (range(w) if not reverse_flag else range(w - 1, -1, -1)):
             if field_water[i, j] and not field_moved[i, j]:
+                found_water = True
                 direction = int(field_inertia[i, j])
                 if direction == 0:
                     if np.random.random() < 0.5:
@@ -300,7 +322,7 @@ def simulate_water(field_ground, field_water, field_moved, field_inertia, move_v
                         break
                 if moved:
                     continue
-                
+    return found_water
 
 
 @njit(cache=True)
@@ -323,33 +345,84 @@ def simulate_ground(field_ground, field_water, erosion_value_down, erosion_value
 
 def simulation_step(field_ground, field_water, field_moved, field_inertia, use_moved_mat, erosion_value_down, erosion_value_side, erosion_value_diagonal):
     simulate_ground(field_ground, field_water, erosion_value_down, erosion_value_side, erosion_value_diagonal)
-    simulate_water(field_ground, field_water, field_moved, field_inertia, MOVE_VECTORS, use_moved_mat)
+    return simulate_water(field_ground, field_water, field_moved, field_inertia, MOVE_VECTORS, use_moved_mat)
 
 def make_anim(field_ground, field_water, field_moved, field_inertia, steps, skip, interval):
-    fig, ax = plt.subplots()
+    output_dir = Path(out_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    run_prefix = _next_run_prefix(output_dir)
     fields_to_color(color_field, field_ground, field_water, field_moved, field_inertia,
                     background_color, color_water, color_water_dark, color_ground_min,
                     color_ground_max, color_inertia_zero_light, color_inertia_zero_dark,
                     color_inertia_pos_light, color_inertia_pos_dark, color_inertia_neg_light,
                     color_inertia_neg_dark, ground_max, view_inertia, view_moved)
-    im = ax.imshow(color_field, animated=True)
-    ax.set_axis_off()
 
-    def update(_):
-        for i in range(skip):
-            simulation_step(field_ground, field_water, field_moved, field_inertia, use_moved_mat, 
-                erosion_value_down, erosion_value_side, erosion_value_diagonal)
-        fields_to_color(color_field, field_ground, field_water, field_moved, field_inertia,
-                        background_color, color_water, color_water_dark, color_ground_min,
-                        color_ground_max, color_inertia_zero_light, color_inertia_zero_dark,
-                        color_inertia_pos_light, color_inertia_pos_dark, color_inertia_neg_light,
-                        color_inertia_neg_dark, ground_max, view_inertia, view_moved)
-        im.set_data(color_field)
-        return (im,)
+    fig = ax = im = None
+    if view_enabled:
+        plt.ion()
+        fig, ax = plt.subplots()
+        im = ax.imshow(color_field, animated=True)
+        ax.set_axis_off()
+        plt.show(block=False)
+        plt.pause(max(interval, 1) / 1000)
 
-    anim = FuncAnimation(fig, update, frames=steps, interval=interval, blit=True, repeat=False)
-    plt.show()
-    return anim
+    gif_path = output_dir / f"{run_prefix}.gif"
+    mp4_path = output_dir / f"{run_prefix}.mp4"
+    png_path = output_dir / f"{run_prefix}_final.png"
+    frame_duration = max(interval, 1) / 1000
+    video_writers = []
+    with ExitStack() as stack:
+        if save_gif:
+            gif_writer = stack.enter_context(
+                imageio.get_writer(gif_path, mode="I", duration=frame_duration, loop=0)
+            )
+            video_writers.append(gif_writer)
+        if save_mp4:
+            mp4_writer = stack.enter_context(
+                imageio.get_writer(mp4_path, fps=fps, codec="libx264", quality=8)
+            )
+            video_writers.append(mp4_writer)
+
+        final_frame = np.ascontiguousarray(color_field.copy())
+        for writer in video_writers:
+            writer.append_data(final_frame)
+        water_exists = True
+        for _ in range(steps):
+            for _ in range(skip):
+                water_exists = simulation_step(
+                    field_ground,
+                    field_water,
+                    field_moved,
+                    field_inertia,
+                    use_moved_mat,
+                    erosion_value_down,
+                    erosion_value_side,
+                    erosion_value_diagonal,
+                )
+                if not water_exists:
+                    break
+            fields_to_color(color_field, field_ground, field_water, field_moved, field_inertia,
+                            background_color, color_water, color_water_dark, color_ground_min,
+                            color_ground_max, color_inertia_zero_light, color_inertia_zero_dark,
+                            color_inertia_pos_light, color_inertia_pos_dark, color_inertia_neg_light,
+                            color_inertia_neg_dark, ground_max, view_inertia, view_moved)
+            final_frame = np.ascontiguousarray(color_field.copy())
+            for writer in video_writers:
+                writer.append_data(final_frame)
+            if view_enabled and im is not None:
+                im.set_data(color_field)
+                fig.canvas.draw_idle()
+                fig.canvas.flush_events()
+                plt.pause(0.001)
+            if not water_exists:
+                break
+
+    imageio.imwrite(png_path, final_frame)
+    if view_enabled and fig is not None:
+        plt.pause(0.001)
+        plt.ioff()
+        plt.close(fig)
+    return {"gif": gif_path if save_gif else None, "mp4": mp4_path if save_mp4 else None, "png": png_path}
 
 if use_perlin_ground:
     fill_ground_perlin(field_ground, ground_level, ground_min, ground_max)
