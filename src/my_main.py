@@ -28,14 +28,14 @@ ground_min = 1
 ground_max = 100
 out_dir = "out_my"
 background_color = np.array([255, 255, 255], dtype=np.uint8)
-color_water = np.array([0, 0, 128], dtype=np.uint8)
-color_water_dark = np.array([0, 0, 64], dtype=np.uint8)
+color_water = np.array([100, 128, 255], dtype=np.uint8)
+color_water_dark = np.array([75, 75, 128], dtype=np.uint8)
 color_ground_min = np.array([200, 128, 128], dtype=np.uint8)
 color_ground_max = np.array([100, 70, 70], dtype=np.uint8)
-view_inertia = True
-view_moved = True
-# view_inertia = False
-# view_moved = False
+# view_inertia = True
+# view_moved = True
+view_inertia = False
+view_moved = False
 color_inertia_zero_light = np.array([255, 255, 150], dtype=np.uint8)
 color_inertia_zero_dark = np.array([170, 170, 40], dtype=np.uint8)
 color_inertia_pos_light = np.array([255, 200, 120], dtype=np.uint8)
@@ -252,29 +252,26 @@ def simulate_water(field_ground, field_water, field_moved, field_inertia, move_v
                 
 
 
-def simulate_ground(field_ground, field_water, erosion_value_down=0.3, erosion_value_side=0.1, erosion_value_diagonal=0.2):
+@njit(cache=True)
+def simulate_ground(field_ground, field_water, erosion_value_down, erosion_value_side, erosion_value_diagonal):
     h, w = field_ground.shape
-    def has_water(i,j):
-        if i<0 or j<0 or i>=h or j>=w:
-            return False
-        return field_water[i,j]
     for i in range(h):
         for j in range(w):
-            if field_ground[i,j]>0:
-                if has_water(i-1, j):
-                    field_ground[i,j]-=erosion_value_down
-                if has_water(i, j+1):
-                    field_ground[i,j]-=erosion_value_side
-                if has_water(i, j-1):
-                    field_ground[i,j]-=erosion_value_side
-                if has_water(i-1, j-1):
-                    field_ground[i,j]-=erosion_value_diagonal
-                if has_water(i-1, j+1):
-                    field_ground[i,j]-=erosion_value_diagonal
+            if field_ground[i, j] > 0:
+                if i - 1 >= 0 and field_water[i - 1, j]:
+                    field_ground[i, j] -= erosion_value_down
+                if j + 1 < w and field_water[i, j + 1]:
+                    field_ground[i, j] -= erosion_value_side
+                if j - 1 >= 0 and field_water[i, j - 1]:
+                    field_ground[i, j] -= erosion_value_side
+                if i - 1 >= 0 and j - 1 >= 0 and field_water[i - 1, j - 1]:
+                    field_ground[i, j] -= erosion_value_diagonal
+                if i - 1 >= 0 and j + 1 < w and field_water[i - 1, j + 1]:
+                    field_ground[i, j] -= erosion_value_diagonal
 
 
 def simulation_step(field_ground, field_water, field_moved, field_inertia, use_moved_mat):
-    simulate_ground(field_ground, field_water)
+    simulate_ground(field_ground, field_water, 0.3, 0.1, 0.2)
     simulate_water(field_ground, field_water, field_moved, field_inertia, MOVE_VECTORS, use_moved_mat)
 
 def make_anim(field_ground, field_water, field_moved, field_inertia, steps, skip, interval):
@@ -303,7 +300,8 @@ def make_anim(field_ground, field_water, field_moved, field_inertia, steps, skip
     return anim
 
 fill_ground(field_ground, (ground_min+ground_max)//2, ground_level)
-draw_circle(field_ground, (height*3//7, width//2), int(min(height, width)*0.4)//2, 0)
-draw_rectangle(field_water, (5, width//2), height//6, width//2, True)
+draw_circle(field_ground, (height*3//7, width//2), int(min(height, width)*0.4)//2, 1)
+draw_circle(field_ground, (height*3//7, width//2), int(min(height, width)*0.2)//2, 15)
+draw_rectangle(field_water, (5, width//2), height//7, width//2, True)
 
 make_anim(field_ground, field_water, field_moved, field_inertia, steps, skip, interval)
